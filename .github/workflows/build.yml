@@ -1,0 +1,70 @@
+name: Build S22 kernel
+on: workflow_dispatch
+permissions:
+  contents: read
+env:
+  ARCH: arm64
+  LLVM: 1
+  LLVM_IAS: 1
+  CROSS_COMPILE: aarch64-linux-gnu-
+  CLANG_TRIPLE: aarch64-linux-gnu-
+  TARGET_SOC: s5e9925
+  PLATFORM_VERSION: 12
+  ANDROID_MAJOR_VERSION: s
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison libssl-dev libelf-dev bc cpio lz4 xz-utils python3 device-tree-compiler zlib1g-dev
+      - name: Fetch source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download src --repo "$GITHUB_REPOSITORY" --dir dl
+          mkdir k
+          tar -xzf dl/Kernel.tar.gz -C k
+          tar -xzf dl/S906BXXSIFYI3_kernel.tar.gz --strip-components=1 -C k
+      - name: Fetch clang r416183b
+        run: |
+          mkdir clang
+          for b in android12-release master-kernel-build-2021; do
+            curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/$b/clang-r416183b.tar.gz" -o clang.tgz && break
+          done
+          tar -xzf clang.tgz -C clang
+          echo "$PWD/clang/bin" >> $GITHUB_PATH
+          clang/bin/clang --version
+      - name: Configure
+        run: |
+          cd k
+          cp ../dl/running.config .config
+          scripts/config --file .config \
+            -e WLAN -e WLAN_VENDOR_ATH \
+            -m MAC80211 -m ATH9K_HTC \
+            -d LOCALVERSION_AUTO \
+            --set-str LOCALVERSION "-android12-9-30958166-abS906BXXSIFYI3"
+          make olddefconfig
+          grep -E "^CONFIG_(MAC80211|ATH9K_HTC|CFG80211|LOCALVERSION)=" .config
+          make kernelrelease
+      - name: Build
+        run: |
+          cd k
+          make -j$(nproc) Image modules 2>&1 | tee ../build.log
+      - name: Collect
+        if: always()
+        run: |
+          mkdir out
+          cp k/arch/arm64/boot/Image out/ || true
+          cp k/.config out/final.config || true
+          cp build.log out/ || true
+          find k -name '*.ko' \( -name 'mac80211*' -o -name 'cfg80211*' -o -name 'ath*' \) -exec cp {} out/ \; || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: s22-kernel
+          path: out/
